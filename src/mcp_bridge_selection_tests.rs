@@ -49,6 +49,7 @@ fn server_selection_uses_lifecycle_defaults_and_explicit_subset() -> Result<()> 
 
 fn configured_server(name: &str, raw: Value) -> ConfiguredServer {
     ConfiguredServer {
+        ephemeral: false,
         name: name.to_owned(),
         definition: ServerDef {
             command: "fixture".to_owned(),

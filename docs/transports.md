@@ -9,7 +9,7 @@ Server entries accept `protocolVersion` (`protocol_version` is an alias):
 
 | Value | Behavior |
 | --- | --- |
-| `auto` (default) | Probe `server/discover` for `2026-07-28`; fall back to legacy initialization only after a definitive unsupported-method/version response or an initial HTTP protocol mismatch. |
+| `auto` (default) | Try modern discovery first. An unsupported method or version, invalid request parameters (JSON-RPC `-32602`), or an initial HTTP protocol mismatch permits one legacy handshake. |
 | `legacy` | Skip the modern probe and send `initialize`. Supports `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`. |
 | `2026-07-28` | Require modern discovery without legacy fallback. |
 
@@ -19,7 +19,14 @@ legacy negotiation. Incompatible configured preferences have distinct pool
 identities. JSON discovery reports negotiated `protocolVersion`, `era`, and
 server instructions.
 
-Negotiation uses the same upstream, not a temporary probe. Authentication failures,
+After successful legacy fallback, the CLI saves `"protocolHint": "legacy"` in
+the server’s defining config file. In auto mode this makes the next connection
+try legacy initialization first. If the server rejects that handshake and modern
+discovery succeeds, the CLI removes the hint. Explicit protocol pins take
+precedence. A read-only config can still use the negotiated connection.
+`mcp-cli config get NAME` displays the learned protocol.
+
+Both handshake attempts use the same upstream and connection deadline. Authentication failures,
 malformed replies, disconnects, and unanswered probes do not trigger restart or
 replay. Set `protocolVersion` to `legacy` for older stdio servers that exit or
 ignore unknown methods. An operation with unknown outcome is never automatically

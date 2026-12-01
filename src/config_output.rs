@@ -1,3 +1,4 @@
+use crate::server_config::PROTOCOL_HINT;
 use serde_json::{Value, json};
 
 use crate::server_config::ConfiguredServer;
@@ -28,6 +29,13 @@ pub(crate) fn serialize(server: &ConfiguredServer) -> Value {
             .or_else(|| server.raw.get("protocol_version"))
         {
             object.insert("protocolVersion".to_owned(), value.clone());
+        }
+        if server
+            .raw
+            .get(PROTOCOL_HINT)
+            .is_some_and(|hint| hint == "legacy")
+        {
+            object.insert(PROTOCOL_HINT.into(), json!("legacy"));
         }
         for (key, alias) in [
             ("allowedTools", "allowed_tools"),
@@ -150,6 +158,7 @@ pub(super) fn summary(server: &ConfiguredServer) {
         ("description", "Description"),
         ("auth", "Auth"),
         ("protocolVersion", "Protocol"),
+        (PROTOCOL_HINT, "Learned protocol"),
     ] {
         if let Some(value) = entry.get(key).and_then(Value::as_str) {
             println!("  {label}: {}", escape_text(value));

@@ -203,6 +203,7 @@ pub(crate) fn server(
         .servers
         .remove(label)
         .context("Ad-hoc definition was not created")?;
+    selected.ephemeral = true;
     if let Some(path) = &ephemeral.persist {
         selected.source = persistence::destination(path)?;
     }

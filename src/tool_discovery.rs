@@ -335,6 +335,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_tool_filters_fail_before_connecting() -> Result<()> {
         let server = ConfiguredServer {
+            ephemeral: false,
             name: "fixture".to_owned(),
             definition: crate::config::ServerDef::default(),
             raw: json!({"allowedTools":[],"blockedTools":[]}),

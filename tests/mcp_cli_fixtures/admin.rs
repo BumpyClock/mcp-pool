@@ -46,6 +46,8 @@ async fn ad_hoc_persistence_rejects_saved_names_without_changing_file_or_pool() 
         .await?;
     assert_eq!(fixture.event_count("spawn").await?, 1);
 
+    let previous: Value = serde_json::from_slice(&tokio::fs::read(&fixture.config).await?)
+        .map_err(io::Error::other)?;
     let saved = parse_json(
         &fixture
             .success(&[
@@ -64,7 +66,6 @@ async fn ad_hoc_persistence_rejects_saved_names_without_changing_file_or_pool() 
     assert_eq!(saved.get("status"), Some(&json!("ok")));
     let updated: Value = serde_json::from_slice(&tokio::fs::read(&fixture.config).await?)
         .map_err(io::Error::other)?;
-    let previous: Value = serde_json::from_slice(&original).map_err(io::Error::other)?;
     assert_eq!(
         updated.pointer("/mcpServers/fixture"),
         previous.pointer("/mcpServers/fixture")

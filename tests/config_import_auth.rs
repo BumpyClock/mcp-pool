@@ -143,7 +143,6 @@ async fn explicit_directory_auth_is_copied_not_shared_and_used_by_pooled_calls()
         .await?;
     let config: Value = serde_json::from_slice(&std::fs::read(fixture.home_config())?)?;
     assert!(config.pointer("/mcpServers/remote/tokenCacheDir").is_none());
-    let snapshot = preservation::Snapshot::decorate(&fixture.home_config())?;
     let output = fixture
         .success(&["call", "remote.headers", "--output", "json", "--no-oauth"])
         .await?;
@@ -154,6 +153,7 @@ async fn explicit_directory_auth_is_copied_not_shared_and_used_by_pooled_calls()
     );
     assert_eq!(std::fs::read(cache.join("tokens.json"))?, original);
     assert!(!cache.join("discovery.json").exists());
+    let snapshot = preservation::Snapshot::decorate(&fixture.home_config())?;
     let replacement = credentials("remote", &remote.url, "synthetic-replacement-access");
     fixture.write(
         &cache.join("tokens.json"),

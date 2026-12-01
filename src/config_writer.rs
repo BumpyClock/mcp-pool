@@ -1,3 +1,4 @@
+use crate::server_config::PROTOCOL_HINT;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,9 +15,10 @@ struct Guard {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum WritePolicy {
+pub(crate) enum WritePolicy<'a> {
     Replace,
     PreserveUnchanged,
+    ProtocolHint(&'a str),
 }
 
 pub(crate) fn read_document(path: &Path) -> Result<Value> {
@@ -49,7 +51,7 @@ impl Drop for Guard {
 
 pub(crate) async fn write_checked_mutation<F, Before>(
     path: &Path,
-    policy: WritePolicy,
+    policy: WritePolicy<'_>,
     mutate: impl FnOnce(&mut Value) -> Result<()>,
     before: F,
 ) -> Result<()>
@@ -62,7 +64,7 @@ where
 
 pub(crate) async fn write_planned_mutation<Mutation, F, Before>(
     path: &Path,
-    policy: WritePolicy,
+    policy: WritePolicy<'_>,
     mutate: impl FnOnce(&mut Value) -> Result<Mutation>,
     before: F,
 ) -> Result<()>
@@ -103,11 +105,6 @@ where
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error).context("Reading config before mutation"),
     };
-    let permissions = if original.is_some() {
-        Some(permissions::Snapshot::read(path)?)
-    } else {
-        None
-    };
     let mut document = if let Some(contents) = &original {
         parse_document(contents)?
     } else {
@@ -116,31 +113,7 @@ where
     let previous = document.clone();
     let mutation = mutate(&mut document)?;
     crate::server_config::validate_document(&document)?;
-    let staging_guard = if matches!(policy, WritePolicy::PreserveUnchanged)
-        && original.is_some()
-        && document == previous
-    {
-        None
-    } else {
-        let contents = serde_json::to_string_pretty(&document)?;
-        let staging = path.with_extension(format!("json.write-{}", std::process::id()));
-        let mut file = crate::oauth::files::private_file(&staging)
-            .context("Creating atomic config replacement")?;
-        let guard = Guard {
-            path: staging,
-            file: None,
-        };
-        file.write_all(contents.as_bytes())?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        if let Some(permissions) = &permissions {
-            permissions.apply(&file)?;
-        }
-        drop(file);
-        Some(guard)
-    };
-    #[cfg(windows)]
-    drop(permissions);
+    let staging_guard = stage(path, original.as_deref(), &previous, &document, policy)?;
     before(previous, mutation).await?;
     let outcome = (|| {
         let current = match std::fs::read_to_string(path) {
@@ -159,6 +132,71 @@ where
     drop(staging_guard);
     drop(lock_guard);
     outcome
+}
+
+fn stage(
+    path: &Path,
+    original: Option<&str>,
+    previous: &Value,
+    document: &Value,
+    policy: WritePolicy<'_>,
+) -> Result<Option<Guard>> {
+    let permissions = if original.is_some() {
+        Some(permissions::Snapshot::read(path)?)
+    } else {
+        None
+    };
+    if !matches!(policy, WritePolicy::Replace) && original.is_some() && document == previous {
+        return Ok(None);
+    }
+    let contents = match policy {
+        WritePolicy::ProtocolHint(name) => {
+            let original = original.context("Server config no longer exists")?;
+            let legacy = document
+                .get("mcpServers")
+                .and_then(|entries| entries.get(name))
+                .and_then(|entry| entry.get(PROTOCOL_HINT))
+                .is_some();
+            let rendered = render_protocol_hint(original, name, legacy)?;
+            if parse_document(&rendered)? != *document {
+                bail!("Could not update only the requested protocol hint");
+            }
+            rendered
+        }
+        _ => format!("{}\n", serde_json::to_string_pretty(document)?),
+    };
+    let staging = path.with_extension(format!("json.write-{}", std::process::id()));
+    let mut file = crate::oauth::files::private_file(&staging)
+        .context("Creating atomic config replacement")?;
+    let guard = Guard {
+        path: staging,
+        file: None,
+    };
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    if let Some(permissions) = permissions {
+        permissions.apply(&file)?;
+    }
+    Ok(Some(guard))
+}
+
+fn render_protocol_hint(contents: &str, name: &str, legacy: bool) -> Result<String> {
+    let (bom, text) = contents
+        .strip_prefix('\u{feff}')
+        .map_or(("", contents), |text| ("\u{feff}", text));
+    let root = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
+        .map_err(|_| anyhow!("Could not preserve config formatting"))?;
+    let entry = root
+        .object_value()
+        .and_then(|root| root.object_value("mcpServers"))
+        .and_then(|servers| servers.object_value(name))
+        .context("Missing server entry")?;
+    if legacy {
+        entry.append(PROTOCOL_HINT, "legacy".into());
+    } else if let Some(hint) = entry.get(PROTOCOL_HINT) {
+        hint.remove();
+    }
+    Ok(format!("{bom}{root}"))
 }
 
 #[cfg(test)]

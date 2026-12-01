@@ -1,8 +1,14 @@
 use anyhow::{Context, Result};
 
+pub(crate) fn has_http_scheme(target: &str) -> bool {
+    target.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
 pub(crate) fn split_http(selector: &str) -> Result<Option<(String, Option<String>)>> {
     let selector = selector.trim();
-    if !selector.starts_with("http://") && !selector.starts_with("https://") {
+    if !has_http_scheme(selector) {
         return Ok(None);
     }
     let mut url = reqwest::Url::parse(selector).context("Invalid HTTP server selector")?;

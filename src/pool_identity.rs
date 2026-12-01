@@ -138,6 +138,7 @@ mod tests {
     #[test]
     fn identity_hash_retains_only_configured_environment() -> Result<()> {
         let mut server = ConfiguredServer {
+            ephemeral: false,
             name: "docs".to_owned(),
             definition: ServerDef {
                 command: "node".to_owned(),

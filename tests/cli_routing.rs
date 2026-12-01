@@ -529,3 +529,60 @@ async fn native_add_rejects_empty_url_without_changing_config() -> io::Result<()
     assert_eq!(spawn_count(&fixture).await?, 0);
     fixture.finish().await
 }
+
+#[tokio::test]
+async fn add_distinguishes_positional_endpoints_from_child_arguments() -> io::Result<()> {
+    let fixture = Fixture::new().await?;
+    let url = "http://127.0.0.1:9791/mcp";
+    fixture.success(&["add", "rive", url]).await?;
+    let server = parse_json(
+        &fixture
+            .success(&["config", "get", "rive", "--json"])
+            .await?,
+    )?;
+    assert_eq!(server.get("transport"), Some(&json!("http")));
+    assert_eq!(server.get("baseUrl"), Some(&json!(url)));
+
+    let original = tokio::fs::read(&fixture.config).await?;
+    let sse = parse_json(
+        &fixture
+            .success(&[
+                "pool",
+                "add",
+                "rive",
+                url,
+                "--transport",
+                "sse",
+                "--dry-run",
+            ])
+            .await?,
+    )?;
+    assert_eq!(sse.get("transport"), Some(&json!("sse")));
+    let stdio = parse_json(
+        &fixture
+            .success(&[
+                "add",
+                "child",
+                "--dry-run",
+                "--",
+                "node",
+                url,
+                "--transport",
+                "http",
+            ])
+            .await?,
+    )?;
+    assert_eq!(stdio.get("transport"), Some(&json!("stdio")));
+    assert_eq!(
+        stdio.get("args"),
+        Some(&json!([url, "--transport", "http"]))
+    );
+    for args in [
+        vec!["add", "rive", url, "unexpected"],
+        vec!["add", "rive", url, "--transport", "stdio"],
+    ] {
+        assert!(!fixture.command(&args).await?.status.success());
+    }
+    assert_eq!(tokio::fs::read(&fixture.config).await?, original);
+    fixture.finish().await
+}

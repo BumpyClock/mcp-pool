@@ -123,6 +123,7 @@ mod tests {
     fn persistence_does_not_capture_expanded_argument_secrets_or_ambient_environment() -> Result<()>
     {
         let selected = ConfiguredServer {
+            ephemeral: false,
             name: "fixture".to_owned(),
             source: "synthetic.json".into(),
             raw: json!({"command":["fixture","${CALLER_BINDING}"],"env":{"DECLARED":"explicit"}}),

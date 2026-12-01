@@ -369,6 +369,7 @@ mod tests {
     #[test]
     fn human_transport_preserves_sse_without_changing_json_metadata() {
         let mut server = ConfiguredServer {
+            ephemeral: false,
             name: "fixture".to_owned(),
             definition: crate::config::ServerDef {
                 url: "https://username:password@example.com/mcp?token=secret#fragment".to_owned(),

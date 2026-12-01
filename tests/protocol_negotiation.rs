@@ -31,6 +31,10 @@ async fn configure(fixture: &Fixture, mode: &str, preference: &str) -> io::Resul
         "lifecycle":"keep-alive"
     }}});
     tokio::fs::write(&fixture.config, configuration.to_string()).await?;
+    open_pool(fixture).await
+}
+
+async fn open_pool(fixture: &Fixture) -> io::Result<()> {
     // Drain libtest's stdout preamble without negotiating either protocol.
     let mut proxy = RpcProcess::fixture_proxy(fixture.spawn(&["proxy", "protocol"])?)?;
     let pong = proxy
@@ -58,7 +62,8 @@ fn protocol_upstream_fixture() -> io::Result<()> {
         return Ok(());
     }
     record("spawn")?;
-    let modern = std::env::var(MODE).map_err(io::Error::other)? == "modern";
+    let mode = std::env::var(MODE).map_err(io::Error::other)?;
+    let modern = mode == "modern";
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?).map_err(io::Error::other)?;
         let Some(identifier) = request.get("id") else {
@@ -99,6 +104,9 @@ fn protocol_upstream_fixture() -> io::Result<()> {
         };
         let response = match result {
             Some(result) => json!({"jsonrpc":"2.0","id":identifier,"result":result}),
+            None if method == "server/discover" && mode == "strict-legacy" => {
+                json!({"jsonrpc":"2.0","id":identifier, "error":{"code":-32602,"message":"Invalid request parameters","data":""}})
+            }
             None => json!({"jsonrpc":"2.0","id":identifier,
                 "error":{"code":-32601,"message":"Fixture method not supported"}}),
         };
@@ -189,6 +197,53 @@ async fn legacy_modes_negotiate_once_and_pins_never_fall_back() -> io::Result<()
         fixture.finish().await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn auto_remembers_verified_legacy_and_recovers_after_a_server_upgrade() -> io::Result<()> {
+    let fixture = Fixture::new().await?;
+    configure(&fixture, "strict-legacy", "auto").await?;
+    let original = tokio::fs::read_to_string(&fixture.config).await?;
+    let annotated = format!("// Deployment config\n{original}\n");
+    tokio::fs::write(&fixture.config, &annotated).await?;
+    let list = ["list", "protocol", "--json", "--exit-code"];
+    assert_eq!(
+        parse_json(&fixture.success(&list).await?)?.get("era"),
+        Some(&json!("legacy"))
+    );
+    let learned = tokio::fs::read_to_string(&fixture.config).await?;
+    assert!(learned.starts_with("// Deployment config\n"));
+    let config = parse_json(
+        &fixture
+            .success(&["config", "get", "protocol", "--json"])
+            .await?,
+    )?;
+    assert_eq!(config.get("protocolHint"), Some(&json!("legacy")));
+    assert_eq!(config.get("protocolVersion"), Some(&json!("auto")));
+    // Drain the fixture's libtest preamble for each new upstream.
+    fixture.success(&["stop", "protocol"]).await?;
+    open_pool(&fixture).await?;
+    fixture.success(&list).await?;
+    assert_eq!(fixture.event_count("server/discover").await?, 1);
+    assert_eq!(fixture.event_count("initialize").await?, 2);
+    assert_eq!(tokio::fs::read_to_string(&fixture.config).await?, learned);
+
+    fixture.success(&["stop", "protocol"]).await?;
+    tokio::fs::write(&fixture.config, learned.replace("strict-legacy", "modern")).await?;
+    open_pool(&fixture).await?;
+    assert_eq!(
+        parse_json(&fixture.success(&list).await?)?.get("era"),
+        Some(&json!("modern"))
+    );
+    let config = parse_json(
+        &fixture
+            .success(&["config", "get", "protocol", "--json"])
+            .await?,
+    )?;
+    assert!(config.get("protocolHint").is_none());
+    assert_eq!(fixture.event_count("initialize").await?, 3);
+    assert_eq!(fixture.event_count("server/discover").await?, 2);
+    fixture.finish().await
 }
 
 #[derive(Default)]

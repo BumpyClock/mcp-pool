@@ -4,6 +4,33 @@ use std::path::PathBuf;
 use crate::config_commands::AddOperation;
 use serde_json::json;
 
+pub(super) fn parse(arguments: Vec<String>, namespace: bool) -> clap::ArgMatches {
+    let matches = super::routing::parser(namespace).get_matches_from(&arguments);
+    let Some(trailing) = matches
+        .subcommand_matches("add")
+        .and_then(|add| add.get_many::<String>("trailing"))
+    else {
+        return matches;
+    };
+    let position = arguments.len().saturating_sub(trailing.len());
+    let Some(target) = arguments.get(position) else {
+        return matches;
+    };
+    if !crate::mcp_cli::selector::has_http_scheme(target)
+        || arguments
+            .get(..position)
+            .and_then(|prefix| prefix.last())
+            .is_some_and(|arg| arg == "--")
+    {
+        return matches;
+    }
+    // Once clap sees a child command it forwards all remaining flags. Reparse a
+    // positional endpoint as --url so flags after it still belong to mcp-cli.
+    let mut remote = arguments;
+    remote.insert(position, "--url".to_owned());
+    super::routing::parser(namespace).get_matches_from(remote)
+}
+
 pub(super) fn build_add_operation(
     name: String,
     url: Option<String>,

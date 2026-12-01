@@ -6,6 +6,25 @@ use serde_json::{Map, Value};
 
 pub(crate) const URL_FIELDS: &[&str] = &["baseUrl", "base_url", "url", "serverUrl", "server_url"];
 
+pub(crate) const PROTOCOL_HINT: &str = "protocolHint";
+
+pub(crate) fn matches_saved_entry(previous: &Value, incoming: &Value) -> bool {
+    if previous == incoming {
+        return true;
+    }
+    let (Some(previous), Some(incoming)) = (previous.as_object(), incoming.as_object()) else {
+        return false;
+    };
+    previous
+        .get(PROTOCOL_HINT)
+        .is_some_and(|hint| hint == "legacy")
+        && !incoming.contains_key(PROTOCOL_HINT)
+        && previous.len() == incoming.len() + 1
+        && incoming
+            .iter()
+            .all(|(key, value)| previous.get(key) == Some(value))
+}
+
 pub(crate) fn is_remote_entry(entry: &Map<String, Value>) -> bool {
     URL_FIELDS.iter().any(|field| entry.contains_key(*field))
 }

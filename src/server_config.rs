@@ -11,7 +11,9 @@ use crate::config::{ConfigurationEntry, ServerDef};
 #[path = "server_config_entry.rs"]
 mod entry;
 use entry::{Command, Entry, EntryPolicy};
-pub(crate) use entry::{URL_FIELDS, is_remote_entry, is_server_entry};
+pub(crate) use entry::{
+    PROTOCOL_HINT, URL_FIELDS, is_remote_entry, is_server_entry, matches_saved_entry,
+};
 
 #[path = "server_config_values.rs"]
 mod values;
@@ -38,6 +40,8 @@ pub struct ServerConfiguration {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ConfiguredServer {
+    #[serde(skip)]
+    pub(crate) ephemeral: bool,
     pub name: String,
     pub definition: ServerDef,
     /// Original entry for settings, persistence, and output. May contain secrets.
@@ -224,6 +228,7 @@ fn normalize_document(
         servers.insert(
             name.clone(),
             ConfiguredServer {
+                ephemeral: false,
                 name: name.clone(),
                 definition,
                 raw: raw.clone(),

@@ -122,7 +122,7 @@ pub(super) fn parse_add(
         if command.is_some() || url.is_some() {
             bail!("Specify either a positional target or --command/--url");
         }
-        if target.starts_with("http://") || target.starts_with("https://") {
+        if crate::mcp_cli::selector::has_http_scheme(&target) {
             url = Some(target);
         } else {
             command = Some(target);

@@ -110,7 +110,7 @@ pub enum Cmd {
 
     /// Add a server to config.
     /// Stdio: `add NAME -- COMMAND [ARGS...]`.
-    /// Remote: `add NAME --url URL [--transport http|sse]`.
+    /// Remote: `add NAME URL [--transport http|sse]` (also accepts --url URL).
     Add {
         name: String,
         /// Remote URL (mutually exclusive with a stdio command).
@@ -125,7 +125,7 @@ pub enum Cmd {
         /// Print the planned config without writing.
         #[arg(long)]
         dry_run: bool,
-        /// Trailing command + args (after `--`).
+        /// HTTP(S) endpoint or stdio command and its arguments. Use -- to force stdio.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         trailing: Vec<String>,
     },
@@ -210,7 +210,7 @@ pub async fn run(mut arguments: Vec<String>) -> anyhow::Result<()> {
     } else {
         arguments
     };
-    let matches = routing::parser(native_namespace).get_matches_from(native_arguments);
+    let matches = native::parse(native_arguments, native_namespace);
     let cli = Cli::from_arg_matches(&matches)?;
 
     diagnostics::init_from_env();

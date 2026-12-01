@@ -36,7 +36,8 @@ async fn legacy_mode_supports_current_and_older_initialize_versions_without_prob
             McpClient::negotiate(
                 Box::new(stream),
                 Duration::from_secs(1),
-                ProtocolPreference::Legacy
+                ProtocolPreference::Legacy,
+                false
             ),
             legacy_handshake(&mut server, version)
         );
@@ -85,7 +86,8 @@ async fn modern_negotiation_skips_initialize_and_stamps_later_requests() -> Resu
         };
         let client_work = async {
             let mut client =
-                McpClient::negotiate(Box::new(stream), Duration::from_secs(1), preference).await?;
+                McpClient::negotiate(Box::new(stream), Duration::from_secs(1), preference, false)
+                    .await?;
             let info = client.connection_info().context("connection metadata")?;
             assert_eq!(info.protocol_version, "2026-07-28");
             assert_eq!(info.era, Era::Modern);
@@ -112,9 +114,10 @@ async fn modern_negotiation_skips_initialize_and_stamps_later_requests() -> Resu
 }
 
 #[tokio::test]
-async fn auto_falls_back_on_definitive_discovery_rejection_over_same_stream() -> Result<()> {
+async fn auto_falls_back_on_discovery_rejection_over_same_stream() -> Result<()> {
     for rejection in [
         json!({"code":-32601,"message":"Unknown method"}),
+        json!({"code":-32602,"message":"Invalid request parameters","data":""}),
         json!({"code":-32004,"message":"Unsupported negotiation","data":{"httpStatus":404}}),
     ] {
         let (stream, server) = tokio::io::duplex(4096);
@@ -133,7 +136,8 @@ async fn auto_falls_back_on_definitive_discovery_rejection_over_same_stream() ->
             McpClient::negotiate(
                 Box::new(stream),
                 Duration::from_secs(1),
-                ProtocolPreference::Auto
+                ProtocolPreference::Auto,
+                false
             ),
             server_work
         );
@@ -164,7 +168,8 @@ async fn auto_falls_back_when_discovery_explicitly_offers_only_legacy() -> Resul
         McpClient::negotiate(
             Box::new(stream),
             Duration::from_secs(1),
-            ProtocolPreference::Auto
+            ProtocolPreference::Auto,
+            false
         ),
         server_work
     );
@@ -217,7 +222,7 @@ async fn pins_auth_errors_and_malformed_successes_never_fall_back_or_call() -> R
             Ok::<(), anyhow::Error>(())
         };
         let (result, served) = tokio::join!(
-            McpClient::negotiate(Box::new(stream), Duration::from_secs(1), preference),
+            McpClient::negotiate(Box::new(stream), Duration::from_secs(1), preference, false),
             server_work
         );
         let error = result.err().context("negotiation unexpectedly succeeded")?;
@@ -244,7 +249,8 @@ async fn unanswered_discovery_drops_only_local_connection_without_replay() -> Re
         McpClient::negotiate(
             Box::new(stream),
             Duration::from_millis(25),
-            ProtocolPreference::Auto
+            ProtocolPreference::Auto,
+            false
         ),
         server_work
     );

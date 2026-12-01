@@ -17,9 +17,17 @@ mcp-cli pool list
 mcp-cli list echo
 ```
 
-Replace the example command with your own. Alternatively, configure a remote
-endpoint with `mcp-cli add remote --url https://example.com/mcp --transport http`;
-replace the example URL. `pool list` lists configured servers without discovery;
+To register a Streamable HTTP endpoint, pass its URL directly:
+
+```sh
+mcp-cli add rive http://127.0.0.1:9791/mcp
+```
+
+An HTTP or HTTPS URL selects HTTP. Use `--transport sse` for a legacy SSE
+endpoint. An executable selects stdio. Arguments after `-- COMMAND` go to the
+child, including URLs and flags. The explicit `--url URL` form also works.
+
+`pool list` lists configured servers without discovery;
 top-level `list` connects and discovers tools. Top-level `serve` runs the MCP
 bridge; `pool serve` runs the daemon.
 

@@ -29,7 +29,7 @@ impl EntryMutation {
         Self::new(entries, AddPolicy::Copy { replace })
     }
 
-    pub(crate) fn write_policy(&self) -> WritePolicy {
+    pub(crate) fn write_policy(&self) -> WritePolicy<'static> {
         match self.policy {
             AddPolicy::Regular => WritePolicy::Replace,
             AddPolicy::Copy { .. } => WritePolicy::PreserveUnchanged,
@@ -44,18 +44,21 @@ impl EntryMutation {
         let mut names = Vec::new();
         for (name, entry) in &self.entries {
             if let Some(previous) = servers.get(name) {
-                if previous != entry && matches!(self.policy, AddPolicy::Copy { replace: false }) {
-                    bail!(
-                        "Server '{name}' already exists in {}; use --replace to overwrite it. No changes made.",
-                        destination.display()
-                    );
+                if let AddPolicy::Copy { replace } = self.policy {
+                    if crate::server_config::matches_saved_entry(previous, entry) {
+                        continue;
+                    }
+                    if !replace {
+                        bail!(
+                            "Server '{name}' already exists in {}; use --replace to overwrite it. No changes made.",
+                            destination.display()
+                        );
+                    }
                 }
-                if previous != entry || matches!(self.policy, AddPolicy::Regular) {
-                    names.push(name.clone());
-                }
+                names.push(name.clone());
             }
+            servers.insert(name.clone(), entry.clone());
         }
-        servers.extend(self.entries.clone());
         Ok(Retirements { names })
     }
 }

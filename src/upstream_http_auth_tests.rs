@@ -25,6 +25,7 @@ impl Store {
     fn server(&self, url: &str) -> ConfiguredServer {
         let location = self.0.to_string_lossy().into_owned();
         ConfiguredServer {
+            ephemeral: false,
             name: "synthetic-transport".into(),
             definition: ServerDef {
                 url: url.into(),

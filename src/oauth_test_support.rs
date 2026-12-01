@@ -46,6 +46,7 @@ impl Fixture {
             ..ServerDef::default()
         };
         let server = ConfiguredServer {
+            ephemeral: false,
             name: "synthetic".to_owned(),
             definition,
             raw: json!({"auth":"oauth"}),

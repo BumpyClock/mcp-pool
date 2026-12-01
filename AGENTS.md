@@ -57,8 +57,10 @@ upstream process/connection instead of launching N copies.
   session-aware POST or legacy SSE GET/POST; JSON or SSE responses routed by
   `id`). The multiplexer is backend-agnostic and reuses id-routing for both.
 - **Protocol negotiation** (`mcp_protocol.rs`, `mcp_client.rs`): `protocolVersion`
-  is `auto`, `legacy`, or `2026-07-28`. Auto probes modern discovery and falls
-  back only on definitive incompatibility, using the same upstream. Legacy
+  is `auto`, `legacy`, or `2026-07-28`. Auto tries modern discovery first. A protocol rejection, including JSON-RPC
+  invalid params, permits one alternate handshake on the same upstream. A verified
+  legacy fallback saves a soft `protocolHint` in the defining file. It changes
+  handshake order without changing pool identity. Legacy
   initialization includes `2025-11-25`. Modern calls carry version metadata and
   HTTP method/name headers; they do not initialize a legacy session. Silent or
   exiting legacy servers require explicit `legacy`; probes never restart them.
@@ -144,7 +146,7 @@ upstream process/connection instead of launching N copies.
   `daemon start|status|stop|restart|migrate|help`, and `serve`.
 - Native commands: `pool list`, `pool serve`, `start`, `stop`, `restart`,
   `status [name]`, `add`, `remove`, `proxy`, and `shutdown`.
-- `add NAME -- COMMAND [ARGS...]` (stdio) or `add NAME --url URL [--transport http|sse]`.
+- `add NAME -- COMMAND [ARGS...]` (stdio) or `add NAME URL [--transport http|sse]` (also accepts `--url URL`).
 - Top-level `list` performs live discovery, not a native config listing.
   `running` pool status confirms transport setup, not discovery or MCP readiness.
 - Dotted tool selectors split at the first dot. `docs.search.v2` selects server

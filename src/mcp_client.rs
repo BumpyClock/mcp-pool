@@ -35,6 +35,13 @@ pub struct McpRpcError {
     pub data: Option<Value>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "MCP server does not support modern protocol version {}",
+    mcp_protocol::MODERN_VERSION
+)]
+struct UnsupportedModernVersion;
+
 impl McpClient {
     pub fn is_closed(&self) -> bool {
         self.reader.is_none()
@@ -45,6 +52,7 @@ impl McpClient {
         name: &str,
         definition: &crate::config::ServerDef,
         deadline: Duration,
+        legacy_first: bool,
     ) -> Result<Self> {
         let expires = operation_expiry(deadline)?;
         let preference = match (definition.protocol_version, definition.transport_kind()) {
@@ -73,7 +81,7 @@ impl McpClient {
                     Err(error) => return Err(error).context("connecting to MCP pool socket"),
                 }
             };
-            Self::negotiate(stream, deadline, preference).await
+            Self::negotiate(stream, deadline, preference, legacy_first).await
         })
         .await
         .context("MCP connection/initialization deadline exceeded")?
@@ -81,7 +89,7 @@ impl McpClient {
 
     #[cfg(test)]
     pub(crate) async fn initialize(stream: LocalStream, deadline: Duration) -> Result<Self> {
-        Self::negotiate(stream, deadline, ProtocolPreference::Legacy).await
+        Self::negotiate(stream, deadline, ProtocolPreference::Legacy, false).await
     }
 
     pub(crate) fn connection_info(&self) -> Option<&ConnectionInfo> {
@@ -92,6 +100,7 @@ impl McpClient {
         stream: LocalStream,
         deadline: Duration,
         preference: ProtocolPreference,
+        legacy_first: bool,
     ) -> Result<Self> {
         operation_expiry(deadline)?;
         let mut client = Self {
@@ -100,36 +109,50 @@ impl McpClient {
             deadline,
             connection_info: None,
         };
-        if preference != ProtocolPreference::Legacy {
-            let mut parameters = json!({});
-            mcp_protocol::stamp(&mut parameters)?;
-            match client.request("server/discover", parameters).await {
-                Ok(result) if mcp_protocol::discovery_offers_modern(&result)? => {
-                    client.connection_info =
-                        Some(mcp_protocol::connection_info(&result, Era::Modern)?);
-                    return Ok(client);
-                }
-                Ok(_) if preference == ProtocolPreference::Auto => {}
-                Err(error)
-                    if preference == ProtocolPreference::Auto
-                        && Self::discovery_unsupported(&error) => {}
-                Ok(_) => {
-                    bail!(
-                        "MCP server does not support pinned protocol version {}",
-                        mcp_protocol::MODERN_VERSION
-                    );
-                }
-                Err(error) => {
-                    let context = if error.downcast_ref::<McpRpcError>().is_some() {
-                        "MCP protocol discovery failed; no upstream or operation was replayed"
-                    } else {
-                        "MCP protocol discovery failed; no upstream or operation was replayed. For a legacy server that cannot handle discovery, set protocolVersion to legacy"
-                    };
-                    return Err(error).context(context);
-                }
-            }
+        let (first, fallback) = match preference {
+            ProtocolPreference::Modern => (Era::Modern, None),
+            ProtocolPreference::Legacy => (Era::Legacy, None),
+            ProtocolPreference::Auto if legacy_first => (Era::Legacy, Some(Era::Modern)),
+            ProtocolPreference::Auto => (Era::Modern, Some(Era::Legacy)),
+        };
+        if let Err(error) = client.handshake(first).await {
+            let Some(fallback) = fallback.filter(|_| Self::handshake_rejected(&error)) else {
+                return Err(error);
+            };
+            client.handshake(fallback).await.with_context(|| {
+                format!("{first:?} handshake was rejected ({error:#}); {fallback:?} handshake also failed")
+            })?;
         }
-        let result = client
+        Ok(client)
+    }
+
+    async fn handshake(&mut self, era: Era) -> Result<()> {
+        match era {
+            Era::Modern => self.discover_modern().await,
+            Era::Legacy => self.initialize_legacy().await,
+        }
+    }
+
+    async fn discover_modern(&mut self) -> Result<()> {
+        let mut parameters = json!({});
+        mcp_protocol::stamp(&mut parameters)?;
+        let result = self.request("server/discover", parameters).await.map_err(|error| {
+            let context = if error.downcast_ref::<McpRpcError>().is_some() {
+                "MCP protocol discovery failed; no upstream or operation was replayed"
+            } else {
+                "MCP protocol discovery failed; no upstream or operation was replayed. For a legacy server that cannot handle discovery, set protocolVersion to legacy"
+            };
+            error.context(context)
+        })?;
+        if !mcp_protocol::discovery_offers_modern(&result)? {
+            return Err(UnsupportedModernVersion.into());
+        }
+        self.connection_info = Some(mcp_protocol::connection_info(&result, Era::Modern)?);
+        Ok(())
+    }
+
+    async fn initialize_legacy(&mut self) -> Result<()> {
+        let result = self
             .request(
                 "initialize",
                 json!({
@@ -139,11 +162,8 @@ impl McpClient {
                 }),
             )
             .await?;
-        client.connection_info = Some(mcp_protocol::connection_info(&result, Era::Legacy)?);
-        client
-            .notify("notifications/initialized", json!({}))
-            .await?;
-        Ok(client)
+        self.connection_info = Some(mcp_protocol::connection_info(&result, Era::Legacy)?);
+        self.notify("notifications/initialized", json!({})).await
     }
 
     /// Returns the matched JSON-RPC result; server errors remain downcastable to
@@ -210,9 +230,13 @@ impl McpClient {
         Ok(())
     }
 
-    fn discovery_unsupported(error: &anyhow::Error) -> bool {
+    fn handshake_rejected(error: &anyhow::Error) -> bool {
+        if error.is::<UnsupportedModernVersion>() {
+            return true;
+        }
         error.downcast_ref::<McpRpcError>().is_some_and(|error| {
-            mcp_protocol::discovery_unsupported(error.code, error.data.as_ref())
+            error.code == -32602
+                || mcp_protocol::discovery_unsupported(error.code, error.data.as_ref())
         })
     }
 
