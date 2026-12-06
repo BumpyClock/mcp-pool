@@ -6,9 +6,9 @@ pub(crate) use crate::tool_arguments::schema_view::kebab;
 use crate::tool_arguments::schema_view::{SchemaView, projection_type};
 
 #[derive(Default)]
-struct Content {
-    content_found: bool,
-    structured: Option<Value>,
+struct Content<'a> {
+    entries_from: Option<&'a Value>,
+    structured_from: Option<&'a Value>,
     json: Vec<Value>,
     text: Vec<String>,
     markdown: Vec<String>,
@@ -21,12 +21,13 @@ pub struct RenderedResult {
 
 struct Payload {
     json: Option<Value>,
+    is_error: Option<bool>,
     text: Option<String>,
     markdown: Option<String>,
 }
 
 pub fn render(result: &Value, output: Output, tool_call: bool) -> Result<RenderedResult> {
-    let is_error = result.get("isError").and_then(Value::as_bool);
+    let is_error = explicit_status(result);
     let infer_error = tool_call && is_error.is_none();
     let failed = is_error == Some(true)
         || (result.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
@@ -40,10 +41,13 @@ pub fn render(result: &Value, output: Output, tool_call: bool) -> Result<Rendere
     }
     let Payload {
         json,
+        is_error,
         text,
         markdown,
     } = payload(result);
-    let failed = failed || (infer_error && json.as_ref().is_some_and(has_payload_error));
+    let failed = failed
+        || (infer_error
+            && is_error.unwrap_or_else(|| json.as_ref().is_some_and(has_payload_error)));
     let text = match output {
         Output::Text => text.or(markdown),
         Output::Markdown => markdown.or(text),
@@ -66,58 +70,66 @@ fn payload(result: &Value) -> Payload {
             collect_resource(resource, &mut content);
         }
     }
-    let mut json = content
-        .structured
-        .as_ref()
-        .and_then(structured_json)
-        .or_else(|| {
-            if content.json.len() == 1 {
-                content.json.pop()
-            } else if content.json.is_empty() {
-                None
-            } else {
-                Some(Value::Array(std::mem::take(&mut content.json)))
-            }
-        })
-        .or_else(|| {
-            result
-                .as_str()
-                .and_then(|text| serde_json::from_str(text).ok())
-        });
-    let structured_markdown = content
-        .structured
-        .as_ref()
+    let structured = content
+        .structured_from
+        .and_then(|envelope| envelope.get("structuredContent"));
+    let (markdown, markdown_from) = match structured
         .and_then(|value| value.get("markdown"))
         .and_then(Value::as_str)
-        .map(str::to_owned);
-    let markdown = structured_markdown
-        .or_else(|| (!content.markdown.is_empty()).then(|| content.markdown.join("\n")));
-    let text = if result.is_string() {
-        result.as_str().map(str::to_owned)
+    {
+        Some(text) => (Some(text.to_owned()), content.structured_from),
+        None if !content.markdown.is_empty() => {
+            (Some(content.markdown.join("\n")), content.entries_from)
+        }
+        None => (None, None),
+    };
+    let (text, text_from) = if let Some(text) = result.as_str() {
+        (Some(text.to_owned()), Some(result))
     } else if !content.text.is_empty() {
-        Some(content.text.join("\n"))
+        (Some(content.text.join("\n")), content.entries_from)
     } else {
-        content
-            .structured
-            .as_ref()
+        let text = structured
             .and_then(|value| {
                 value
                     .as_str()
                     .or_else(|| value.get("text").and_then(Value::as_str))
             })
-            .map(str::to_owned)
+            .map(str::to_owned);
+        let owner = text.as_ref().and(content.structured_from);
+        (text, owner)
     };
-    json = json.or_else(|| {
-        [text.as_deref(), markdown.as_deref()]
-            .into_iter()
-            .flatten()
-            .find_map(|text| serde_json::from_str(text).ok())
-    });
+    let (json, envelope) = if let Some(json) = structured.and_then(structured_json) {
+        (Some(json), content.structured_from)
+    } else if !content.json.is_empty() {
+        let json = if content.json.len() == 1 {
+            content.json.pop()
+        } else {
+            Some(Value::Array(content.json))
+        };
+        (json, content.entries_from)
+    } else {
+        [
+            (text.as_deref(), text_from),
+            (markdown.as_deref(), markdown_from),
+        ]
+        .into_iter()
+        .find_map(|(text, owner)| {
+            serde_json::from_str(text?)
+                .ok()
+                .map(|json| (Some(json), owner))
+        })
+        .unwrap_or((None, text_from.or(markdown_from)))
+    };
     Payload {
         json,
+        is_error: envelope.and_then(explicit_status),
         text,
         markdown,
     }
+}
+
+fn explicit_status(envelope: &Value) -> Option<bool> {
+    envelope.get("isError").and_then(Value::as_bool)
 }
 
 fn has_payload_error(payload: &Value) -> bool {
@@ -129,16 +141,11 @@ fn has_payload_error(payload: &Value) -> bool {
 }
 
 fn structured_json(value: &Value) -> Option<Value> {
-    if value.is_null() {
-        return None;
+    match value {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        Value::Object(_) | Value::Array(_) => Some(unwrap_json(value)),
+        _ => None,
     }
-    if let Some(text) = value.as_str() {
-        return serde_json::from_str(text).ok();
-    }
-    if !value.is_object() && !value.is_array() {
-        return None;
-    }
-    Some(unwrap_json(value))
 }
 
 fn unwrap_json(value: &Value) -> Value {
@@ -154,19 +161,20 @@ fn unwrap_json(value: &Value) -> Value {
     value.clone()
 }
 
-fn collect_envelope(result: &Value, content: &mut Content, depth: usize) {
-    if content.structured.is_none() {
-        content.structured = result
+fn collect_envelope<'a>(result: &'a Value, content: &mut Content<'a>, depth: usize) {
+    if content.structured_from.is_none()
+        && result
             .get("structuredContent")
-            .filter(|value| !value.is_null())
-            .cloned();
+            .is_some_and(|value| !value.is_null())
+    {
+        content.structured_from = Some(result);
     }
     if let Some(entries) = result
         .get("content")
         .and_then(Value::as_array)
-        .filter(|_| !content.content_found)
+        .filter(|_| content.entries_from.is_none())
     {
-        content.content_found = true;
+        content.entries_from = Some(result);
         for entry in entries {
             match entry.get("type").and_then(Value::as_str) {
                 Some("resource") => {

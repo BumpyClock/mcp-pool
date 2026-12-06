@@ -37,7 +37,31 @@ async fn json_only_tool_errors_fail_without_changing_stdout() -> io::Result<()> 
             error.clone(),
             1,
         ),
-        (json!({"isError":false,"structuredContent":error}), error, 0),
+        (
+            json!({"isError":false,"structuredContent":error}),
+            error.clone(),
+            0,
+        ),
+        (
+            json!({"raw":{"isError":false,"structuredContent":error}}),
+            error.clone(),
+            0,
+        ),
+        (
+            json!({"result":{"isError":false,"content":[{"type":"text","text":error.to_string()}]}}),
+            error.clone(),
+            0,
+        ),
+        (
+            json!({"raw":{"isError":false,"content":[]},"result":{"structuredContent":error}}),
+            error.clone(),
+            1,
+        ),
+        (
+            json!({"isError":false,"result":{"isError":true,"structuredContent":error}}),
+            error,
+            0,
+        ),
     ] {
         let fixture = Fixture::new().await?;
         set_environment(&fixture, "MCP_CLI_TEST_RESULT", json!(result.to_string())).await?;
