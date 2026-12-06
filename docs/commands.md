@@ -106,9 +106,13 @@ repagination; their duration and deadlines cover initial call-side discovery.
 Calls and resources accept `--output auto|text|markdown|json|raw` and
 `--timeout MILLISECONDS`. Call `--json` is an argument object, not output
 selection; use `--output json`. Raw output is a JSON MCP result envelope, not
-Node inspect text; other formats can extract structured content or text. An MCP
-error result exits unsuccessfully. Byte-for-byte output parity with mcporter is
-not promised.
+Node inspect text; other formats can extract structured content or text.
+JSON-RPC errors and MCP results with `isError: true` exit nonzero. If a tool
+omits `isError`, a top-level `error` in its JSON result also exits nonzero,
+including JSON returned as structured content or text. Null, false, and blank
+strings do not count as errors. Plain-text messages without an MCP error flag
+are not inferred as failures. The output format still controls what is printed.
+Byte-for-byte output parity with mcporter is not promised.
 
 `call --save-images DIR` writes returned base64 images to collision-free files
 and reports paths on stderr. `--tail-log` prints the last 20 lines of an absolute

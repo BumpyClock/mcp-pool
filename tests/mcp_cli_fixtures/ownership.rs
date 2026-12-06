@@ -27,6 +27,35 @@ async fn artifact_result(fixture: &Fixture, failed: bool, data: &str) -> io::Res
 }
 
 #[tokio::test]
+async fn json_only_tool_errors_fail_without_changing_stdout() -> io::Result<()> {
+    let error = json!({"error":"fixture application failure"});
+    for (result, payload, exit) in [
+        (error.clone(), error.clone(), 1),
+        (json!({"structuredContent":error}), error.clone(), 1),
+        (
+            json!({"content":[{"type":"text","text":error.to_string()}]}),
+            error.clone(),
+            1,
+        ),
+        (json!({"isError":false,"structuredContent":error}), error, 0),
+    ] {
+        let fixture = Fixture::new().await?;
+        set_environment(&fixture, "MCP_CLI_TEST_RESULT", json!(result.to_string())).await?;
+        fixture.warm("fixture").await?;
+        for (format, expected) in [("auto", &payload), ("json", &payload), ("raw", &result)] {
+            let output = fixture
+                .command(&["call", "fixture.echo", "label=fixture", "--output", format])
+                .await?;
+            assert_eq!(parse_json(&output)?, *expected);
+            assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        }
+        assert_eq!(fixture.event_count("tools/call").await?, 3);
+        fixture.finish().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn artifact_flags_render_first_and_export_only_when_requested() -> io::Result<()> {
     let fixture = Fixture::new().await?;
     let result = artifact_result(&fixture, false, "aGVsbG8=").await?;

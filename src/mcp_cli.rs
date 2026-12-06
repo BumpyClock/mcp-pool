@@ -255,8 +255,9 @@ pub(crate) fn print_outcome(
 ) -> Result<()> {
     match outcome {
         Ok(result) => {
-            println!("{}", tool_output::render(result, output)?);
-            if tool_output::failed(result) {
+            let rendered = tool_output::render(result, output, tool.is_some())?;
+            println!("{}", rendered.stdout);
+            if rendered.failed {
                 bail!("MCP operation returned an error result");
             }
             Ok(())

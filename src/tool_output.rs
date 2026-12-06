@@ -14,16 +14,51 @@ struct Content {
     markdown: Vec<String>,
 }
 
-pub fn failed(result: &Value) -> bool {
-    result.get("isError").and_then(Value::as_bool) == Some(true)
-        || (result.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-            && result.get("error").is_some_and(|error| !error.is_null()))
+pub struct RenderedResult {
+    pub stdout: String,
+    pub failed: bool,
 }
 
-pub fn render(result: &Value, output: Output) -> Result<String> {
-    if output == Output::Raw {
-        return Ok(serde_json::to_string_pretty(result)?);
+struct Payload {
+    json: Option<Value>,
+    text: Option<String>,
+    markdown: Option<String>,
+}
+
+pub fn render(result: &Value, output: Output, tool_call: bool) -> Result<RenderedResult> {
+    let is_error = result.get("isError").and_then(Value::as_bool);
+    let infer_error = tool_call && is_error.is_none();
+    let failed = is_error == Some(true)
+        || (result.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+            && result.get("error").is_some_and(|error| !error.is_null()))
+        || (infer_error && has_payload_error(result));
+    if output == Output::Raw && (!infer_error || failed) {
+        return Ok(RenderedResult {
+            stdout: serde_json::to_string_pretty(result)?,
+            failed,
+        });
     }
+    let Payload {
+        json,
+        text,
+        markdown,
+    } = payload(result);
+    let failed = failed || (infer_error && json.as_ref().is_some_and(has_payload_error));
+    let text = match output {
+        Output::Text => text.or(markdown),
+        Output::Markdown => markdown.or(text),
+        Output::Auto if json.is_none() => markdown.or(text),
+        _ => None,
+    };
+    let stdout = match text {
+        Some(text) => text,
+        None if output == Output::Raw => serde_json::to_string_pretty(result)?,
+        None => serde_json::to_string_pretty(json.as_ref().unwrap_or(result))?,
+    };
+    Ok(RenderedResult { stdout, failed })
+}
+
+fn payload(result: &Value) -> Payload {
     let mut content = Content::default();
     collect_envelope(result, &mut content, 0);
     if let Some(resources) = result.get("contents").and_then(Value::as_array) {
@@ -72,28 +107,25 @@ pub fn render(result: &Value, output: Output) -> Result<String> {
             })
             .map(str::to_owned)
     };
-    json = json
-        .or_else(|| {
-            text.as_deref()
-                .and_then(|text| serde_json::from_str(text).ok())
-        })
-        .or_else(|| {
-            markdown
-                .as_deref()
-                .and_then(|text| serde_json::from_str(text).ok())
-        });
-    let extracted_text = match output {
-        Output::Text => text.or(markdown),
-        Output::Markdown => markdown.or(text),
-        Output::Auto if json.is_none() => markdown.or(text),
-        _ => None,
-    };
-    if let Some(text) = extracted_text {
-        return Ok(text);
+    json = json.or_else(|| {
+        [text.as_deref(), markdown.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|text| serde_json::from_str(text).ok())
+    });
+    Payload {
+        json,
+        text,
+        markdown,
     }
-    Ok(serde_json::to_string_pretty(
-        json.as_ref().unwrap_or(result),
-    )?)
+}
+
+fn has_payload_error(payload: &Value) -> bool {
+    payload.get("error").is_some_and(|error| match error {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(message) => !message.trim().is_empty(),
+        _ => true,
+    })
 }
 
 fn structured_json(value: &Value) -> Option<Value> {
@@ -154,9 +186,8 @@ fn collect_envelope(result: &Value, content: &mut Content, depth: usize) {
                     }
                 }
                 Some("json") => {
-                    let parsed = unwrap_json(entry);
                     if entry.get("json").is_some() || entry.get("data").is_some() {
-                        content.json.push(parsed);
+                        content.json.push(unwrap_json(entry));
                     }
                 }
                 _ => {
@@ -332,6 +363,10 @@ mod tests {
     use super::*;
     use anyhow::Context;
 
+    fn render(result: &Value, output: Output) -> Result<String> {
+        Ok(super::render(result, output, true)?.stdout)
+    }
+
     #[test]
     fn output_contract_extracts_structured_and_text_content() -> Result<()> {
         let result = json!({"content":[{"type":"text","text":"human"}],"structuredContent":{"data":{"answer":42}}});
@@ -430,16 +465,16 @@ mod tests {
     #[test]
     fn errors_are_not_success_shaped() -> Result<()> {
         let result = json!({"isError":true,"content":[{"type":"text","text":"broken"}]});
-        assert!(failed(&result));
+        assert!(super::render(&result, Output::Json, true)?.failed);
         assert_eq!(render(&result, Output::Text)?, "broken");
         assert_eq!(
             serde_json::from_str::<Value>(&render(&result, Output::Json)?)?,
             result
         );
-        assert!(failed(
-            &json!({"jsonrpc":"2.0","error":{"code":-32603,"message":"broken"}})
-        ));
-        assert!(!failed(&json!({"error":"a normal application payload"})));
+        let rpc_error = json!({"jsonrpc":"2.0","error":{"code":-32603,"message":"broken"}});
+        assert!(super::render(&rpc_error, Output::Json, true)?.failed);
+        let payload = json!({"error":"a normal application payload"});
+        assert!(!super::render(&payload, Output::Json, false)?.failed);
         Ok(())
     }
 
