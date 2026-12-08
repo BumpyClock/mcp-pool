@@ -428,6 +428,14 @@ async fn base_url_headers_and_http_session_are_reused() -> io::Result<()> {
             Some(&json!("2025-06-18"))
         );
     }
+    let failure = fixture
+        .command(&["call", "remote.fail_payload", "--output", "json"])
+        .await?;
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert_eq!(
+        parse_json(&failure)?,
+        json!({"error":{"message":"fixture HTTP tool failure"}})
+    );
     assert_eq!(
         remote
             .initializations

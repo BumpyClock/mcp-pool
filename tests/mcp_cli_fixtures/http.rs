@@ -95,7 +95,14 @@ async fn respond(
         }
         Some("tools/list") => json!({"tools":[{
             "name":"headers","inputSchema":{"type":"object","properties":{}}
+        },{
+            "name":"fail_payload","inputSchema":{"type":"object","properties":{}}
         }]}),
+        Some("tools/call")
+            if request.pointer("/params/name").and_then(Value::as_str) == Some("fail_payload") =>
+        {
+            json!({"structuredContent":{"error":{"message":"fixture HTTP tool failure"}}})
+        }
         Some("tools/call") => json!({
             "content":[{"type":"text","text":"mock HTTP response"}],
             "structuredContent":{"headers":headers}
